@@ -1,0 +1,175 @@
+<!-- ... existing code ... -->
+    <section id="codePanel" class="panel active">
+      <div class="editor-toolbar" style="background:rgba(124,156,255,0.08); flex-direction:column; align-items:stretch; gap:8px;">
+        <!-- BYOK (Bring Your Own Key) Secure AI Connection Bar -->
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding-bottom:6px; border-bottom:1px solid var(--line);">
+          <select id="aiProvider" class="field small" aria-label="AI Provider">
+            <option value="gemini">Gemini API</option>
+            <option value="openai">OpenAI API</option>
+          </select>
+          <input id="apiKeyInput" class="field small" type="password" placeholder="Paste your API Key here (Not saved anywhere)" style="flex:1; min-width:180px;" autocomplete="off">
+          <button id="connectAiBtn" class="primary" style="padding:6px 12px; font-size:12px;">🔗 Connect</button>
+          <button id="clearKeyBtn" style="padding:6px 10px; font-size:12px; display:none; border-color:var(--red); color:var(--red);">🗑 Clear Key</button>
+          <span id="aiConnStatus" style="font-size:11px; color:var(--muted);">● Not Connected</span>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <input id="aiPrompt" class="field" placeholder="✨ AI Prompt: e.g. 'red sports car', 'cute robot', 'medieval castle'..." style="flex:1; padding:8px 10px;">
+          <button id="aiGenerate" class="primary" style="white-space:nowrap;">✨ AI Build</button>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <span class="toolbar-label">INSERT SHAPE</span>
+          <button class="snippet" data-snippet="box">＋ Box</button>
+          <button class="snippet" data-snippet="sphere">＋ Sphere</button>
+          <button class="snippet" data-snippet="cylinder">＋ Cylinder</button>
+          <button class="snippet" data-snippet="torus">＋ Torus</button>
+        </div>
+      </div>
+      <div class="editor-wrap">
+<!-- ... existing code ... -->
+/* ───────────── Boot ───────────── */
+// Secure In-Memory API Key State (Never saved to localStorage or server)
+let activeApiKey = '';
+let activeProvider = 'gemini';
+
+function updateAiConnUI(connected) {
+  const statusEl = $('aiConnStatus');
+  const connectBtn = $('connectAiBtn');
+  const clearBtn = $('clearKeyBtn');
+  const keyInput = $('apiKeyInput');
+
+  if (connected) {
+    statusEl.textContent = `● Connected (${activeProvider === 'gemini' ? 'Gemini' : 'OpenAI'})`;
+    statusEl.style.color = 'var(--green)';
+    connectBtn.style.display = 'none';
+    clearBtn.style.display = 'inline-block';
+    keyInput.disabled = true;
+    $('aiProvider').disabled = true;
+  } else {
+    statusEl.textContent = '● Not Connected';
+    statusEl.style.color = 'var(--muted)';
+    connectBtn.style.display = 'inline-block';
+    clearBtn.style.display = 'none';
+    keyInput.disabled = false;
+    $('aiProvider').disabled = false;
+    keyInput.value = '';
+  }
+}
+
+$('connectAiBtn').addEventListener('click', () => {
+  const key = $('apiKeyInput').value.trim();
+  if (!key) {
+    setStatus('Please paste a valid API Key first', true);
+    return;
+  }
+  activeApiKey = key;
+  activeProvider = $('aiProvider').value;
+  updateAiConnUI(true);
+  setStatus(`Connected to ${activeProvider === 'gemini' ? 'Gemini' : 'OpenAI'} (Key kept in memory only)`);
+});
+
+$('clearKeyBtn').addEventListener('click', () => {
+  activeApiKey = '';
+  updateAiConnUI(false);
+  setStatus('API Key wiped from memory');
+});
+
+// Automatically wipe API key when user leaves or refreshes the page
+window.addEventListener('beforeunload', () => {
+  activeApiKey = '';
+  if ($('apiKeyInput')) $('apiKeyInput').value = '';
+});
+
+// AI Text-to-3D Generator (Supports both Gemini & OpenAI)
+async function generateWithAI() {
+  const prompt = $('aiPrompt').value.trim();
+  if (!prompt) { setStatus('Please enter a 3D model prompt first', true); return; }
+
+  // Allow direct key from input if user forgot to click Connect
+  if (!activeApiKey) {
+    const typedKey = $('apiKeyInput').value.trim();
+    if (typedKey) {
+      activeApiKey = typedKey;
+      activeProvider = $('aiProvider').value;
+      updateAiConnUI(true);
+    } else {
+      setStatus('Please enter and Connect your Gemini or OpenAI API Key first!', true);
+      $('apiKeyInput').focus();
+      return;
+    }
+  }
+
+  const btn = $('aiGenerate');
+  btn.disabled = true;
+  btn.textContent = '⏳ Building...';
+  setStatus(`AI (${activeProvider}) is generating Three.js 3D model code...`);
+
+  const systemPrompt = `You are an expert Three.js procedural 3D artist.
+Generate ONLY runnable JavaScript code (no markdown fences, no explanations, no comments about instructions) to build the requested 3D model.
+Available variables in scope:
+- THREE (Three.js r160)
+- addPart(object3D) -> adds to modelGroup
+- studio.std(colorHex, options) -> returns MeshStandardMaterial
+- studio.joint(name, parentOrNull, x, y, z) -> creates a named Group pivot
+- studio.part(parentOrNull, geometry, material, x, y, z, name) -> creates & adds a Mesh
+
+Rules:
+1. Ground the model on y = 0.
+2. Use descriptive part names (e.g., Wheel_FL, Prop_1, Turret, Hips, Head, Lid) so animations work.
+3. Return ONLY pure JavaScript code.`;
+
+  try {
+    let code = '';
+
+    if (activeProvider === 'gemini') {
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${activeApiKey}`;
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `Build a detailed 3D model of: ${prompt}` }] }],
+          systemInstruction: { parts: [{ text: systemPrompt }] }
+        })
+      });
+      const data = await response.json();
+      code = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!code) throw new Error(data?.error?.message || 'No code returned from Gemini API');
+    } else {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${activeApiKey}`
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: `Build a detailed 3D model of: ${prompt}` }
+          ]
+        })
+      });
+      const data = await response.json();
+      code = data?.choices?.[0]?.message?.content || '';
+      if (!code) throw new Error(data?.error?.message || 'No code returned from OpenAI API');
+    }
+
+    // Clean markdown code fences if present
+    code = code.replace(/^```(?:javascript|js)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+    editor.value = code;
+    generate();
+    frameModel();
+    setStatus(`AI generated: "${prompt}"`);
+  } catch (err) {
+    setStatus(`AI Error: ${err.message}`, true);
+    console.error(err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '✨ AI Build';
+  }
+}
+$('aiGenerate').addEventListener('click', generateWithAI);
+$('aiPrompt').addEventListener('keydown', e => { if (e.key === 'Enter') generateWithAI(); });
+
+const clock = new THREE.Clock();
+<!-- ... existing code ... -->
